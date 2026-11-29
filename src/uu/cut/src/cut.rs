@@ -1260,7 +1260,7 @@ where
                 Mode::Characters(ranges, opts) => cut_chars(stdin(), &mut out, ranges, opts, true),
                 Mode::Fields(ranges, opts) => cut_fields(stdin(), &mut out, ranges, opts),
             };
-            if out.broken_pipe {
+            if out.broken_pipe && uucore::inproc::active() {
                 return Err(USimpleError::new(141, String::new()));
             }
             show_if_err!(res);
@@ -1288,7 +1288,7 @@ where
                     }
                     Mode::Fields(ranges, opts) => cut_fields(file, &mut out, ranges, opts),
                 });
-            if out.broken_pipe {
+            if out.broken_pipe && uucore::inproc::active() {
                 return Err(USimpleError::new(141, String::new()));
             }
             show_if_err!(res);
@@ -1298,7 +1298,7 @@ where
     let flush_res = out
         .flush()
         .map_err_context(|| translate!("cut-error-write-error"));
-    if out.broken_pipe {
+    if out.broken_pipe && uucore::inproc::active() {
         return Err(USimpleError::new(141, String::new()));
     }
     show_if_err!(flush_res);
