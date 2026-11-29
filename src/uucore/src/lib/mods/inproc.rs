@@ -416,6 +416,8 @@ mod imp {
         // gone). The flush runs with the cancel flag still set, so a cancelled run's flush fails
         // at once instead of blocking on a reader that may never read again.
         let out = STDOUT.with(|s| s.borrow_mut().take());
+        // A tool that saw the closed pipe itself and still returned 0 (`tee -p`) chose that.
+        let broken_before_flush = STDOUT_BROKEN.with(Cell::get);
         let flushed = out.map_or(Ok(()), |mut out| out.flush());
         let cancelled = cancel.is_cancelled();
         let broken = STDOUT_BROKEN.with(Cell::get);
@@ -438,7 +440,7 @@ mod imp {
         match result {
             _ if noted => 141,
             // The last of its output could not be written: as a program's exit-time flush.
-            Ok(0) if flushed.is_err() => {
+            Ok(0) if flushed.is_err() && !broken_before_flush => {
                 if broken || flushed.is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe) {
                     141
                 } else {
