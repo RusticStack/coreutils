@@ -178,9 +178,9 @@ pub use crate::features::smack;
 
 //## core functions
 
-#[cfg(unix)]
 #[cfg(not(windows))]
 use std::io::IsTerminal as _;
+#[cfg(unix)]
 use nix::errno::Errno;
 #[cfg(unix)]
 use nix::sys::signal::{
