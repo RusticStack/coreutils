@@ -361,8 +361,11 @@ pub fn canonicalize<P: AsRef<Path>>(
         };
     let original = if original.is_absolute() {
         original.to_path_buf()
-    } else if original.has_root() {
-        crate::inproc::resolve(original).into_owned()
+    } else if let Some(rooted) = Some(crate::inproc::resolve(original))
+        .filter(|resolved| original.has_root() && resolved.is_absolute())
+    {
+        // A rooted path in an in-process context takes the drive of the context's directory.
+        rooted.into_owned()
     } else {
         let current_dir = crate::inproc::current_dir()?;
         dunce::canonicalize(current_dir)?.join(original)

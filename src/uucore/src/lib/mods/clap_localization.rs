@@ -12,6 +12,8 @@
 //! instead of parsing error strings, providing a more robust solution.
 //!
 
+#[cfg(not(windows))]
+use std::io::IsTerminal as _;
 use crate::error::{UResult, USimpleError};
 use crate::locale::{translate, translate_text};
 

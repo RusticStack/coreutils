@@ -76,6 +76,10 @@ mod other {
     pub const fn run_id() -> u64 {
         0
     }
+    /// Never a context on this platform, so nothing is cancelled.
+    pub fn is_cancelled_error(_error: &std::io::Error) -> bool {
+        false
+    }
     /// `std::env::current_dir`.
     pub fn current_dir() -> std::io::Result<std::path::PathBuf> {
         std::env::current_dir()
