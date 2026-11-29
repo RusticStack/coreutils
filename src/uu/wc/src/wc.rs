@@ -13,13 +13,11 @@ mod word_count;
 use std::{
     borrow::{Borrow, Cow},
     cmp::max,
-    env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{self, Write, stderr},
+    io::{self, Write},
     iter,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser};
@@ -286,7 +284,7 @@ impl<'a> Input<'a> {
     /// will ultimately be printed.
     fn try_as_files0(&self) -> UResult<Option<Vec<Input<'static>>>> {
         match self {
-            Self::Path(path) => match fs::metadata(path) {
+            Self::Path(path) => match fs::metadata(uucore::inproc::resolve(path)) {
                 Ok(meta) if meta.is_file() && meta.len() <= (10 << 20) => Ok(Some(
                     files0_iter_file(path)?.collect::<Result<Vec<_>, _>>()?,
                 )),
@@ -722,7 +720,7 @@ fn word_count_from_reader_specialized<
     let mut reader = BufReadDecoder::new(reader.buffered());
     let mut in_word = false;
     let mut current_len = 0;
-    let is_posixly_correct = *IS_POSIXLY_CORRECT;
+    let is_posixly_correct = is_posixly_correct();
     while let Some(chunk) = reader.next_strict() {
         match chunk {
             Ok(text) => {
@@ -762,8 +760,8 @@ enum CountResult {
 /// return an error: ([`WordCount`], `Option<io::Error>`).
 fn word_count_from_input(input: &Input<'_>, settings: &Settings) -> CountResult {
     let (total, maybe_err) = match input {
-        Input::Stdin(_) => word_count_from_reader(io::stdin().lock(), settings),
-        Input::Path(path) => match File::open(path) {
+        Input::Stdin(_) => word_count_from_reader(uucore::inproc::stdin().lock(), settings),
+        Input::Path(path) => match uucore::inproc::open(path) {
             Ok(f) => word_count_from_reader(f, settings),
             Err(err) => return CountResult::Failure(err),
         },
@@ -807,7 +805,7 @@ fn compute_number_width(inputs: &Inputs, settings: &Settings) -> usize {
                 match input {
                     Input::Stdin(_) => minimum_width = MINIMUM_WIDTH,
                     Input::Path(path) => {
-                        if let Ok(meta) = fs::metadata(path) {
+                        if let Ok(meta) = fs::metadata(uucore::inproc::resolve(path)) {
                             if meta.is_file() {
                                 total += meta.len();
                             } else {
@@ -835,14 +833,14 @@ type InputIterItem<'a> = Result<Input<'a>, Box<dyn UError>>;
 /// To be used with `--files0-from=-`, this applies a filter on the results of [`files0_iter`] to
 /// translate '-' into the appropriate error.
 fn files0_iter_stdin<'a>() -> impl Iterator<Item = InputIterItem<'a>> {
-    files0_iter(io::stdin().lock(), STDIN_REPR.into()).map(|i| match i {
+    files0_iter(uucore::inproc::stdin().lock(), STDIN_REPR.into()).map(|i| match i {
         Ok(Input::Stdin(_)) => Err(WcError::StdinReprNotAllowed.into()),
         _ => i,
     })
 }
 
 fn files0_iter_file<'a>(path: &Path) -> UResult<impl Iterator<Item = InputIterItem<'a>>> {
-    match File::open(path) {
+    match File::open(uucore::inproc::resolve(path)) {
         Ok(f) => Ok(files0_iter(f, path.into())),
         Err(e) => Err(e.map_err_context(|| {
             translate!("wc-error-cannot-open-for-reading",
@@ -976,7 +974,7 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
 
     if settings.debug {
         let policy = SimdPolicy::detect();
-        let features = wc_simd_features(policy);
+        let features = wc_simd_features(&policy);
 
         let enabled: Vec<&'static str> = features
             .enabled
@@ -996,22 +994,26 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         let runtime_disabled = !features.disabled_runtime.is_empty();
 
         if enabled_empty && !runtime_disabled {
-            let _ = writeln!(stderr(), "{}", translate!("wc-debug-hw-unavailable"));
+            let _ = writeln!(
+                uucore::inproc::stderr(),
+                "{}",
+                translate!("wc-debug-hw-unavailable")
+            );
         } else if runtime_disabled {
             let _ = writeln!(
-                stderr(),
+                uucore::inproc::stderr(),
                 "{}",
                 translate!("wc-debug-hw-disabled-glibc", "features" => disabled.join(", "))
             );
         } else if !enabled_empty && disabled_empty {
             let _ = writeln!(
-                stderr(),
+                uucore::inproc::stderr(),
                 "{}",
                 translate!("wc-debug-hw-using", "features" => enabled.join(", "))
             );
         } else {
             let _ = writeln!(
-                stderr(),
+                uucore::inproc::stderr(),
                 "{}",
                 translate!(
                     "wc-debug-hw-limited-glibc",
@@ -1050,6 +1052,11 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
             let maybe_title = input.to_title();
             let maybe_title_str = maybe_title.as_deref();
             if let Err(err) = print_stats(settings, &word_count, maybe_title_str, number_width) {
+                if err.kind() == io::ErrorKind::BrokenPipe {
+                    // Skua: bash reports a SIGPIPE death as 141, without a message. Returned,
+                    // not `exit`ed: no unwind needed in a host.
+                    return Err(uucore::error::USimpleError::new(141, String::new()));
+                }
                 let title = maybe_title_str.unwrap_or(OsStr::new("<stdin>"));
                 show!(err.map_err_context(|| translate!("wc-error-failed-to-print-result", "title" => title.to_string_lossy())));
                 return Ok(());
@@ -1057,7 +1064,7 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         }
         // Print deferred error after stats to match GNU wc output order
         if let Some(err) = deferred_error {
-            let _ = io::stdout().flush();
+            let _ = uucore::inproc::stdout().flush();
             show!(err);
         }
     }
@@ -1066,6 +1073,9 @@ fn wc(inputs: &Inputs, settings: &Settings) -> UResult<()> {
         let wc_total_msg = translate!("wc-total");
         let title = are_stats_visible.then_some(OsStr::new(&wc_total_msg));
         if let Err(err) = print_stats(settings, &total_word_count, title, number_width) {
+            if err.kind() == io::ErrorKind::BrokenPipe {
+                return Err(uucore::error::USimpleError::new(141, String::new()));
+            }
             show!(err.map_err_context(|| translate!("wc-error-failed-to-print-total")));
         }
     }
@@ -1081,7 +1091,7 @@ fn print_stats(
     title: Option<&OsStr>,
     number_width: usize,
 ) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
+    let mut stdout = uucore::inproc::stdout().lock();
 
     let maybe_cols = [
         (settings.show_lines, result.lines),
@@ -1104,5 +1114,7 @@ fn print_stats(
     writeln!(stdout)
 }
 
-static IS_POSIXLY_CORRECT: LazyLock<bool> =
-    LazyLock::new(|| env::var_os("POSIXLY_CORRECT").is_some());
+/// Read per call: a host runs utilities with different environments in one process.
+fn is_posixly_correct() -> bool {
+    uucore::inproc::var_os("POSIXLY_CORRECT").is_some()
+}
