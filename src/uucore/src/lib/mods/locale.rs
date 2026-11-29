@@ -125,8 +125,16 @@ fn errors_message(
     id: &str,
     args: Option<&FluentArgs>,
 ) -> Option<String> {
-    ERRORS_BUNDLE.with(|cell| {
-        let bundle = cell.get_or_init(|| build_errors_bundle(locales)).as_ref()?;
+    ERRORS_BUNDLE.with_borrow_mut(|slot| {
+        // Keyed by the locales it was built for: a host runs utilities with different
+        // environments on one thread (a process has one).
+        if slot
+            .as_ref()
+            .is_none_or(|(built_for, _)| built_for.as_slice() != locales)
+        {
+            *slot = Some((locales.to_vec(), build_errors_bundle(locales)));
+        }
+        let bundle = slot.as_ref()?.1.as_ref()?;
         let message = bundle.get_message(id)?.value()?;
         let mut errs = Vec::new();
         Some(bundle.format_pattern(message, args, &mut errs).to_string())
@@ -188,12 +196,14 @@ static CHECKSUM_FLUENT: OnceLock<FluentResource> = OnceLock::new();
 // process can host several utilities (e.g. nushell) and switch between them, so
 // each source is parsed and leaked once instead of on every switch
 static RESOURCES: Mutex<BTreeMap<String, &'static FluentResource>> = Mutex::new(BTreeMap::new());
+/// The locales an error-strings bundle was built for, and the bundle (`None`: there are none).
+type ErrorsBundle = (Vec<LanguageIdentifier>, Option<FluentBundle<FluentResource>>);
+
 thread_local! {
     static LOCALIZER: RefCell<Option<Localizer>> = const { RefCell::new(None) };
     /// Built on the first lookup that misses every ordinary bundle; `None`
     /// when there are no error strings to be found at all.
-    static ERRORS_BUNDLE: OnceLock<Option<FluentBundle<FluentResource>>> =
-        const { OnceLock::new() };
+    static ERRORS_BUNDLE: RefCell<Option<ErrorsBundle>> = const { RefCell::new(None) };
 }
 
 /// Helper function to find the uucore locales directory from a utility's locales directory
@@ -562,7 +572,7 @@ pub fn is_integer_literal(s: &str) -> bool {
 
 /// Function to detect system locale from environment variables
 fn detect_system_locale() -> Result<LanguageIdentifier, LocalizationError> {
-    let locale_str = std::env::var("LANG")
+    let locale_str = crate::inproc::var("LANG")
         .unwrap_or_else(|_| DEFAULT_LOCALE.to_string())
         .split('.')
         .next()
@@ -614,8 +624,14 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
     // Avoid duplicated and high-cost localizer setup
     thread_local! {
         static LOCALIZED_UTIL: RefCell<Option<String>> = const { RefCell::new(None) };
+        // The LANG the thread's localizer was built for (a host runs utilities with different
+        // environments on one thread; a process has one).
+        static LOCALIZED_LANG: RefCell<Option<String>> = const { RefCell::new(None) };
     }
-    if LOCALIZED_UTIL.with_borrow(|util| util.as_deref() == Some(p)) {
+    let lang = crate::inproc::var("LANG").ok();
+    if LOCALIZED_UTIL.with_borrow(|util| util.as_deref() == Some(p))
+        && LOCALIZED_LANG.with_borrow(|l| *l == lang)
+    {
         return Ok(());
     }
     let locales_dir = get_locales_dir(p);
@@ -663,6 +679,7 @@ pub fn setup_localization(p: &str) -> Result<(), LocalizationError> {
         set_localizer(localizer);
     }
     LOCALIZED_UTIL.with_borrow_mut(|util| *util = Some(p.to_string()));
+    LOCALIZED_LANG.with_borrow_mut(|l| *l = lang);
     Ok(())
 }
 
