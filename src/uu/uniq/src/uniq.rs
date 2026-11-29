@@ -872,7 +872,7 @@ fn map_write_err(err: std::io::Error, ctx: impl FnOnce() -> String) -> Box<dyn U
 }
 
 // None or "-" means stdin.
-fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader<BufReader<CtxFile>, StdinLock<'_>>> {
+fn open_input_file(in_file_name: Option<&OsStr>) -> UResult<InputReader<BufReader<CtxFile>, StdinLock>> {
     Ok(match in_file_name {
         Some(path) if path != "-" => {
             let in_file = open(path).map_err_context(|| path.maybe_quote().to_string())?;
